@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Dashboard Caja de Seguridad</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Bootstrap -->
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css"
+  >
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+  <style>
+    body { background: #020617; color: #e5e7eb; }
+    h1 { font-weight: 700; }
+    .card {
+      background: #020617;
+      border-radius: 1rem;
+      border: 1px solid #1f2937;
+      box-shadow: 0 10px 30px rgba(0,0,0,.4);
+    }
+    .stat-label { font-size: .9rem; color: #9ca3af; }
+    .stat-value { font-size: 1.4rem; font-weight: 600; }
+    .badge-dot {
+      display:inline-block;
+      width:10px;
+      height:10px;
+      border-radius:999px;
+      margin-right:6px;
+    }
+    .chart-container {
+      position: relative;
+      height: 400px;
+      width: 100%;
+      overflow: hidden;
+    }
+    #chart-estados {
+      max-height: 400px;
+      max-width: 100%;
+    }
+  </style>
+</head>
+<body class="p-3">
+<div class="container-fluid">
+  <header class="mb-3">
+    <h1 class="mb-1">Caja de Seguridad — Monitor en la Nube</h1>
+    <p class="text-secondary mb-0">
+      Datos enviados por Arduino → Pico W → Firebase Realtime Database → Flask.
+      La vista se actualiza automáticamente cada 5 segundos.
+    </p>
+  </header>
+
+  <!-- Tarjetas de estadísticas -->
+  <div class="row g-3 mb-3">
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">Total de muestras (últimas N)</div>
+        <div id="stat-total" class="stat-value">–</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">Eventos de apertura</div>
+        <div id="stat-eventos-puerta" class="stat-value">–</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">Eventos inclinación</div>
+        <div id="stat-eventos-tilt" class="stat-value">–</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">Eventos vibración</div>
+        <div id="stat-eventos-vibra" class="stat-value">–</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mb-4">
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">% tiempo puerta abierta</div>
+        <div id="stat-porc-puerta" class="stat-value">–</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">% tiempo inclinada</div>
+        <div id="stat-porc-tilt" class="stat-value">–</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">% tiempo con vibración</div>
+        <div id="stat-porc-vibra" class="stat-value">–</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card p-3">
+        <div class="stat-label">% tiempo IR activo</div>
+        <div id="stat-porc-ir" class="stat-value">–</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gráfica de estados -->
+  <div class="card p-3 mb-2">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <h5 class="mb-0">
+        <span class="badge-dot" style="background:#22c55e;"></span>
+        Evolución de los sensores (últimas muestras)
+      </h5>
+      <small class="text-secondary" id="ultimo-update">
+        Última actualización: –
+      </small>
+    </div>
+    <div class="chart-container">
+      <canvas id="chart-estados"></canvas>
+    </div>
+  </div>
+
+  <!-- Gráfica de IR Distancia Raw (Analógico) -->
+  <div class="card p-3 mb-2">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <h5 class="mb-0">
+        <span class="badge-dot" style="background:#3b82f6;"></span>
+        Sensor IR Distancia Raw (Valor Analógico)
+      </h5>
+    </div>
+    <div class="chart-container">
+      <canvas id="chart-ir-dist"></canvas>
+    </div>
+  </div>
+</div>
+
+<script>
+  let chartEstados = null;
+  let chartIrDist = null;
+  let actualizando = false; // Flag para evitar actualizaciones simultáneas
+
+  async function cargarDatos() {
+    // Evitar múltiples llamadas simultáneas
+    if (actualizando) {
+      return;
+    }
+    
+    actualizando = true;
+    
+    try {
+      const resp = await fetch("/api/datos");
+      const data = await resp.json();
+      if (!data.ok) {
+        console.error(data.mensaje || "Error en API");
+        return;
+      }
+
+      // ===== estadísticas =====
+      document.getElementById("stat-total").textContent = data.total_muestras;
+      document.getElementById("stat-eventos-puerta").textContent = data.eventos.puerta;
+      document.getElementById("stat-eventos-tilt").textContent = data.eventos.tilt;
+      document.getElementById("stat-eventos-vibra").textContent = data.eventos.vibra;
+
+      document.getElementById("stat-porc-puerta").textContent =
+        data.porcentajes.puerta_abierta.toFixed(1) + "%";
+      document.getElementById("stat-porc-tilt").textContent =
+        data.porcentajes.tilt.toFixed(1) + "%";
+      document.getElementById("stat-porc-vibra").textContent =
+        data.porcentajes.vibra.toFixed(1) + "%";
+      document.getElementById("stat-porc-ir").textContent =
+        data.porcentajes.ir_activo.toFixed(1) + "%";
+
+      const ahora = new Date();
+      document.getElementById("ultimo-update").textContent =
+        "Última actualización: " + ahora.toLocaleTimeString();
+
+      // ===== gráfica de estados (Chart.js) =====
+      const labels = data.serie.t.map(v => v.toFixed(1));
+      const dsPuerta = data.serie.puerta;
+      const dsTilt   = data.serie.tilt;
+      const dsVibra  = data.serie.vibra;
+      const dsIR     = data.serie.ir;
+      const dsIrDistRaw = data.serie.ir_dist_raw || [];
+
+      // Debug: mostrar información de los datos recibidos
+      console.log(`Datos recibidos: ${data.total_muestras} muestras. Último tiempo: ${labels[labels.length - 1]}s`);
+
+      const ctx = document.getElementById("chart-estados").getContext("2d");
+
+      if (!chartEstados) {
+        chartEstados = new Chart(ctx, {
+          type: "line",
+          data: {
+            labels,
+            datasets: [
+              { label: "Puerta", data: dsPuerta, stepped: true, borderWidth: 2 },
+              { label: "Tilt",   data: dsTilt,   stepped: true, borderWidth: 2 },
+              { label: "Vibración", data: dsVibra, stepped: true, borderWidth: 2 },
+              { label: "IR",     data: dsIR,     stepped: true, borderWidth: 2 },
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false, // Desactivar animaciones para evitar bucles
+            interaction: { mode: "nearest", intersect: false },
+            layout: {
+              padding: {
+                top: 10,
+                bottom: 10,
+                left: 10,
+                right: 10
+              }
+            },
+            plugins: {
+              legend: { 
+                labels: { color: "#e5e7eb" },
+                display: true
+              },
+              tooltip: {
+                backgroundColor: 'rgba(31, 41, 55, 0.9)',
+                titleColor: '#e5e7eb',
+                bodyColor: '#e5e7eb',
+                borderColor: '#1f2937',
+                borderWidth: 1
+              }
+            },
+            scales: {
+              x: {
+                ticks: { color: "#9ca3af", maxTicksLimit: 8 },
+                title: { display: true, text: "Tiempo (s)", color: "#9ca3af" },
+                grid: { color: "#1f2937" }
+              },
+              y: {
+                ticks: { stepSize: 1, color: "#9ca3af" },
+                title: { display: true, text: "Estado (0/1)", color: "#9ca3af" },
+                min: -0.1,
+                max: 1.1,
+                grid: { color: "#1f2937" }
+              }
+            }
+          }
+        });
+      } else {
+        // Actualizar siempre para mantener el tiempo actualizado
+        chartEstados.data.labels = labels;
+        chartEstados.data.datasets[0].data = dsPuerta;
+        chartEstados.data.datasets[1].data = dsTilt;
+        chartEstados.data.datasets[2].data = dsVibra;
+        chartEstados.data.datasets[3].data = dsIR;
+        // Usar 'none' para evitar animaciones que puedan causar bucles
+        chartEstados.update('none');
+      }
+
+      // ===== gráfica de IR Distancia Raw (Analógico) =====
+      if (dsIrDistRaw && dsIrDistRaw.length > 0) {
+        const ctxIrDist = document.getElementById("chart-ir-dist").getContext("2d");
+        const maxVal = Math.max(...dsIrDistRaw, 100);
+        const minVal = Math.min(...dsIrDistRaw, 0);
+        const range = maxVal - minVal;
+        const padding = range * 0.1; // 10% de padding
+
+        if (!chartIrDist) {
+          chartIrDist = new Chart(ctxIrDist, {
+            type: "line",
+            data: {
+              labels,
+              datasets: [
+                { 
+                  label: "IR Distancia Raw", 
+                  data: dsIrDistRaw, 
+                  borderColor: "#3b82f6",
+                  backgroundColor: "rgba(59, 130, 246, 0.1)",
+                  borderWidth: 2,
+                  fill: true,
+                  tension: 0.4
+                }
+              ]
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              animation: false,
+              interaction: { mode: "nearest", intersect: false },
+              layout: {
+                padding: {
+                  top: 10,
+                  bottom: 10,
+                  left: 10,
+                  right: 10
+                }
+              },
+              plugins: {
+                legend: { 
+                  labels: { color: "#e5e7eb" },
+                  display: true
+                },
+                tooltip: {
+                  backgroundColor: 'rgba(31, 41, 55, 0.9)',
+                  titleColor: '#e5e7eb',
+                  bodyColor: '#e5e7eb',
+                  borderColor: '#1f2937',
+                  borderWidth: 1
+                }
+              },
+              scales: {
+                x: {
+                  ticks: { color: "#9ca3af", maxTicksLimit: 8 },
+                  title: { display: true, text: "Tiempo (s)", color: "#9ca3af" },
+                  grid: { color: "#1f2937" }
+                },
+                y: {
+                  ticks: { color: "#9ca3af" },
+                  title: { display: true, text: "Valor Analógico", color: "#9ca3af" },
+                  min: Math.max(0, minVal - padding),
+                  max: maxVal + padding,
+                  grid: { color: "#1f2937" }
+                }
+              }
+            }
+          });
+        } else {
+          // Actualizar siempre para mantener el tiempo actualizado
+          chartIrDist.data.labels = labels;
+          chartIrDist.data.datasets[0].data = dsIrDistRaw;
+          
+          // Actualizar el rango del eje Y dinámicamente
+          const newMaxVal = Math.max(...dsIrDistRaw, 100);
+          const newMinVal = Math.min(...dsIrDistRaw, 0);
+          const newRange = newMaxVal - newMinVal;
+          const newPadding = newRange * 0.1;
+          
+          chartIrDist.options.scales.y.min = Math.max(0, newMinVal - newPadding);
+          chartIrDist.options.scales.y.max = newMaxVal + newPadding;
+          
+          chartIrDist.update('none');
+        }
+      }
+
+    } catch (e) {
+      console.error("Error cargando datos:", e);
+    } finally {
+      actualizando = false;
+    }
+  }
+
+  // Cargar datos al inicio y luego cada 5 segundos
+  cargarDatos();
+  setInterval(cargarDatos, 5000);
+</script>
+</body>
+</html>
